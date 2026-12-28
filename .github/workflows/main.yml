@@ -1,0 +1,83 @@
+name: Build OrangeFox for raspite
+
+on:
+  workflow_dispatch:
+    inputs:
+      size:
+        description: "Pick drastic only if a lean build is too big"
+        type: choice
+        options: [lean, drastic]
+        default: lean
+      tree_ref:
+        description: "raspite TWRP tree revision (blank = the tested commit)"
+        type: string
+        default: ""
+      maintainer:
+        description: "Name shown on the About page"
+        type: string
+        default: "raspite-port"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker system prune -af >/dev/null || true
+          big=/
+          if mountpoint -q /mnt; then
+            root_free=$(df --output=avail / | tail -1)
+            mnt_free=$(df --output=avail /mnt | tail -1)
+            if [ "$mnt_free" -gt "$root_free" ]; then big=/mnt; fi
+          fi
+          work="${big%/}/fox"
+          sudo mkdir -p "$work"
+          sudo chown "$USER" "$work"
+          echo "WORK=$work" >> "$GITHUB_ENV"
+          if [ "$(free -g | awk '/Swap/{print $2}')" -lt 8 ]; then
+            sudo fallocate -l 10G /swap-fox
+            sudo chmod 600 /swap-fox
+            sudo mkswap /swap-fox
+            sudo swapon /swap-fox
+          fi
+          df -h
+          free -h
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex \
+            g++-multilib gcc-multilib git gnupg gperf lib32z1-dev liblz4-tool \
+            libncurses-dev libssl-dev libxml2-utils lzop patch python3 rsync \
+            unzip xsltproc zip zlib1g-dev
+          # Android 12's prebuilt tools expect ncurses 5
+          lib=/usr/lib/x86_64-linux-gnu
+          for n in ncurses tinfo; do
+            [ -e "$lib/lib$n.so.5" ] || sudo ln -s "$lib/lib$n.so.6" "$lib/lib$n.so.5"
+          done
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod a+x /usr/local/bin/repo
+          git config --global user.name "builder"
+          git config --global user.email "builder@users.noreply.github.com"
+          git config --global color.ui false
+
+      - name: Build
+        env:
+          FOX_SIZE: ${{ inputs.size }}
+          TREE_REF: ${{ inputs.tree_ref }}
+          OF_MAINTAINER: ${{ inputs.maintainer }}
+        run: bash ./build.sh "$WORK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OrangeFox-raspite
+          path: ${{ env.WORK }}/output/
+          if-no-files-found: error
